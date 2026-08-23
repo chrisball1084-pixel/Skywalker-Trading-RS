@@ -185,7 +185,9 @@
   .dash-card .ln i{font-style:normal;color:var(--dim);font-size:9.5px;overflow:hidden;
     text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0}
   .dash-card .ln u{text-decoration:none;font-weight:700;flex:none;margin-left:5px;width:34px;text-align:right}
-  /* Rangangaben wie "111→1" brauchen mehr Platz als die Prozentwerte der Leader-Karten. */
+  /* Auf- und Absteiger ueber die volle Breite: Ticker, Name, Rang und Plaetze passen
+     nebeneinander nicht in eine halbe Kartenspalte - der Name wurde auf 0 px gequetscht. */
+  .dash-cols.movers{grid-template-columns:minmax(0,1fr)}
   .movers .ln u{width:52px}
   .movers .ln.kopf u{width:52px}
   .dash-card.lead{border-color:#1d5a78;background:#0a2231}
@@ -259,7 +261,7 @@
       <rect x="66" y="70" width="12" height="80"/><rect x="84" y="50" width="12" height="100"/>
       <rect x="102" y="64" width="12" height="86"/><rect x="120" y="40" width="12" height="110"/>
       <rect x="138" y="58" width="12" height="92"/></g></svg>
-    <span class="title">Skywalker RS<small id="verLbl">v2026.08.23-1</small></span>
+    <span class="title">Skywalker RS<small id="verLbl">v2026.08.23-2</small></span>
     <span class="bench">vs <b id="benchLabel">SPX</b></span>
   </div>
   <div class="toolbar">
