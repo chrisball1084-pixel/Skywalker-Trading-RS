@@ -192,6 +192,9 @@
   /* Neutral-Gold statt Rot: Die Karte heisst "Momentum Leaders", eine Warnfarbe
      wuerde dem Namen widersprechen. Sie bleibt trotzdem klar von der linken zu trennen. */
   .dash-card.warn{border-color:#5c4410;background:#221a08}
+  .dash-card.weak{border-color:#5b2a2e;background:#25151a}
+  .dash-card.down{border-color:#4a3352;background:#1d1424}
+  .dash-card .ln u .alt{font-weight:600;color:var(--faint);font-size:9px}
   .dash-card h5 span{font-weight:600;opacity:.75}
   .dash-card .leer{font-size:10.5px;color:var(--faint);padding:3px 0}
   .dash-legend{padding:2px 12px 22px;font-family:var(--mono);font-size:9.5px;color:var(--faint);line-height:1.6}
@@ -256,7 +259,7 @@
       <rect x="66" y="70" width="12" height="80"/><rect x="84" y="50" width="12" height="100"/>
       <rect x="102" y="64" width="12" height="86"/><rect x="120" y="40" width="12" height="110"/>
       <rect x="138" y="58" width="12" height="92"/></g></svg>
-    <span class="title">Skywalker RS<small id="verLbl">v2026.08.21-2</small></span>
+    <span class="title">Skywalker RS<small id="verLbl">v2026.08.23-1</small></span>
     <span class="bench">vs <b id="benchLabel">SPX</b></span>
   </div>
   <div class="toolbar">
@@ -776,6 +779,8 @@ let lagDays = +(localStorage.getItem('rs.lag') ?? 1);
 const HISTORY = 260;
 const NEAR_HIGH = -10;    // Schwelle "nahe am Hoch" in Prozent
 const FAR_HIGH  = -25;    // weiter darunter: starkes Momentum, aber ohne Basis am Jahreshoch
+const NEAR_LOW  =  10;    // Schwelle "nahe am Tief": hoechstens so weit darueber
+const FAR_LOW   =  25;    // weiter darueber: schwach, aber noch deutlich ueber dem Jahrestief
 let chartSrc = localStorage.getItem('rs.chartsrc') || 'tv'; // Ziel des Chart-Icons
 let sigmaDay = localStorage.getItem('rs.sigma')==='1';        // Tages-RS volatilitaetsbereinigt?
 let histScale = localStorage.getItem('rs.hist') || 'range';   // 'range' | 'start'
@@ -1018,30 +1023,43 @@ function renderDash(dataMap){
       ? blockTab(b.label)==='global'
       : blockTab(b.label)==='groups');
   const alle = leadBlocks.flatMap(b=>b.items).filter(r=>has(r.ticker));
+  // Staerke am Abstand zum Jahreshoch messen ...
   const stark = alle.filter(r=>{ const d=has(r.ticker); return d.pct>=0.65 && d.offHigh!=null; });
   const leader = stark.filter(r=>has(r.ticker).offHigh>=NEAR_HIGH)
                       .sort((a,b)=> has(b.ticker).offHigh-has(a.ticker).offHigh);
   const ohneBasis = stark.filter(r=>has(r.ticker).offHigh<FAR_HIGH)
                       .sort((a,b)=> has(a.ticker).offHigh-has(b.ticker).offHigh);
-  if(leader.length || ohneBasis.length){
+  // ... und Schwaeche spiegelbildlich am Abstand ueber dem Jahrestief. Fehlt lo52, weil der
+  // Cache aus einer aelteren Fassung stammt, bleiben die unteren Karten bis zum naechsten Lauf leer.
+  const schwach = alle.filter(r=>{ const d=has(r.ticker); return d.pct<=0.35 && d.offLow!=null; });
+  const amTief = schwach.filter(r=>has(r.ticker).offLow<=NEAR_LOW)
+                      .sort((a,b)=> has(a.ticker).offLow-has(b.ticker).offLow);
+  const abwaerts = schwach.filter(r=>has(r.ticker).offLow>FAR_LOW)
+                      .sort((a,b)=> has(b.ticker).offLow-has(a.ticker).offLow);
+  if(leader.length || ohneBasis.length || amTief.length || abwaerts.length){
+    // Ohne die 52W-Spalte bleibt mehr Platz fuer den Gruppennamen. Welche Karte eine Gruppe
+    // trifft, sagt die Karte selbst - die Zahl daneben war redundant.
     const zeile = r => { const d=has(r.ticker);
       return `<a class="ln" href="${chartURL(r.ticker)}"${tvTarget()}><b>${esc(r.ticker)}</b><i>${esc(r.name||'')}</i>`
-           + `<u style="color:var(--dim)">${Math.round(d.pct*100)}%</u>`
-           + `<u style="color:${d.offHigh>=NEAR_HIGH?'var(--up)':'var(--down)'}">${Math.round(d.offHigh)}%</u></a>`; };
-    const kopf = `<div class="ln kopf"><b>Ticker</b><i></i><u>Monat</u><u>52W</u></div>`;
-    html += `<div class="dash-grp"><h4>Leader-Check <span style="color:var(--faint)">· Monats-RS ab 65 %</span></h4>
+           + `<u style="color:var(--dim)">${Math.round(d.pct*100)}%</u></a>`; };
+    const kopf = `<div class="ln kopf"><b>Ticker</b><i></i><u>Monat</u></div>`;
+    const karte = (kl, titel, spanne, liste) =>
+      `<div class="dash-card ${kl}"><h5>${titel} <span>${spanne}</span></h5>${kopf}`
+      + (liste.length ? liste.slice(0,8).map(zeile).join('') : '<div class="leer">keine</div>') + `</div>`;
+    html += `<div class="dash-grp"><h4>Leader-Check <span style="color:var(--faint)">· Monats-RS ab 65 % bzw. bis 35 %</span></h4>
       <div class="scope">
         <button class="chip${leadScope==='global'?' active':''}" onclick="setScope('global')">Index &amp; Sektoren</button>
         <button class="chip${leadScope==='groups'?' active':''}" onclick="setScope('groups')">Industriegruppen</button>
       </div>
       <div class="dash-cols">
-        <div class="dash-card lead"><h5>Stark &amp; nahe Hoch <span>≥ ${NEAR_HIGH} %</span></h5>${kopf}
-          ${leader.length ? leader.slice(0,8).map(zeile).join('') : '<div class="leer">keine</div>'}</div>
-        <div class="dash-card warn"><h5>Momentum Leaders <span>&lt; ${FAR_HIGH} %</span></h5>${kopf}
-          ${ohneBasis.length ? ohneBasis.slice(0,8).map(zeile).join('') : '<div class="leer">keine</div>'}</div>
+        ${karte('lead','Stark &amp; nahe Hoch', '&#8805; '+NEAR_HIGH+' %', leader)}
+        ${karte('warn','Momentum Leaders', '&lt; '+FAR_HIGH+' %', ohneBasis)}
+        ${karte('weak','Schwach &amp; nahe Tief', '&#8804; +'+NEAR_LOW+' %', amTief)}
+        ${karte('down','Momentum Down Leaders', '&gt; +'+FAR_LOW+' %', abwaerts)}
       </div>
-      <div class="dash-legend" style="padding:8px 0 0"><b>Monat</b> = RS-Perzentil über ${windowN} Tage · <b>52W</b> = Abstand zum 52-Wochen-Hoch, 0 % heißt genau darauf.<br>
-      <b>Momentum Leaders</b>: ebenfalls stark im Monat, aber weit unter dem Jahreshoch — eine Erholung im Abwärtstrend, keine gehaltene Stärke.</div></div>`;
+      <div class="dash-legend" style="padding:8px 0 0"><b>Monat</b> = RS-Perzentil über ${windowN} Tage.<br>
+      <b>Stark &amp; nahe Hoch</b> hält sich seit einem Jahr · <b>Momentum Leaders</b> erholen sich weit unter dem Hoch.<br>
+      <b>Schwach &amp; nahe Tief</b> ist bereits gebrochen · <b>Momentum Down Leaders</b> stehen noch weit über dem Tief — sie verlieren gerade erst.</div></div>`;
   }
 
   // ---------- Auf- und Absteiger ----------
@@ -1069,7 +1087,7 @@ function renderDash(dataMap){
   if(alle.length >= 5){
     const jetzt = raengeAt(alle, 0);
     const bloecke = [{t:'Woche', zurueck:5}, {t:'Monat', zurueck:windowN}];
-    const kopfM = `<div class="ln kopf"><b>Ticker</b><i></i><u>Rang</u><u>Monat</u></div>`;
+    const kopfM = `<div class="ln kopf"><b>Ticker</b><i></i><u>Rang</u><u>Plätze</u></div>`;
     let inhalt = '';
     bloecke.forEach(bl=>{
       const vorher = raengeAt(alle, bl.zurueck);
@@ -1078,25 +1096,29 @@ function renderDash(dataMap){
         .map(r=>({r, jetzt: jetzt.get(r.ticker), vor: vorher.get(r.ticker)}))
         .map(x=>({...x, d: x.vor.rang - x.jetzt.rang}));
       if(!bewegt.length) return;
-      const zeileM = x => {
-        const pv = Math.round(x.vor.pct*100), pj = Math.round(x.jetzt.pct*100);
-        return `<a class="ln" href="${chartURL(x.r.ticker)}"${tvTarget()}><b>${esc(x.r.ticker)}</b>`
-             + `<i>${esc(x.r.name||'')}</i>`
-             + `<u style="color:${x.d>=0?'var(--up)':'var(--down)'}">${x.vor.rang}→${x.jetzt.rang}</u>`
-             + `<u style="color:var(--dim)">${pv}→${pj}%</u></a>`;
-      };
-      const hoch = [...bewegt].sort((a,b)=> b.d-a.d).filter(x=>x.d>0).slice(0,8);
-      const runter = [...bewegt].sort((a,b)=> a.d-b.d).filter(x=>x.d<0).slice(0,8);
+      // Aktueller Rang, alter in Klammern. Wie viele Plaetze es waren, steht rechts —
+      // das ist die Zahl, nach der ausgewaehlt wird.
+      const zeileM = x =>
+        `<a class="ln" href="${chartURL(x.r.ticker)}"${tvTarget()}><b>${esc(x.r.ticker)}</b>`
+        + `<i>${esc(x.r.name||'')}</i>`
+        + `<u style="color:var(--ink)">${x.jetzt.rang} <span class="alt">(${x.vor.rang})</span></u>`
+        + `<u style="color:${x.d>=0?'var(--up)':'var(--down)'}">${x.d>=0?'▲':'▼'}${Math.abs(x.d)}</u></a>`;
+      // Ausgewaehlt wird nach der Groesse des Sprungs, angezeigt nach Rang: Aufsteiger mit
+      // dem besten zuerst, Absteiger mit dem schwaechsten zuerst.
+      const hoch = [...bewegt].filter(x=>x.d>0).sort((a,b)=> b.d-a.d).slice(0,8)
+                              .sort((a,b)=> a.jetzt.rang-b.jetzt.rang);
+      const runter = [...bewegt].filter(x=>x.d<0).sort((a,b)=> a.d-b.d).slice(0,8)
+                              .sort((a,b)=> b.jetzt.rang-a.jetzt.rang);
       inhalt += `<div class="dash-card lead"><h5>Aufsteiger ${bl.t}</h5>${kopfM}`
              + (hoch.length ? hoch.map(zeileM).join('') : '<div class="leer">keine</div>') + `</div>`
-             + `<div class="dash-card warn"><h5>Absteiger ${bl.t}</h5>${kopfM}`
+             + `<div class="dash-card down"><h5>Absteiger ${bl.t}</h5>${kopfM}`
              + (runter.length ? runter.map(zeileM).join('') : '<div class="leer">keine</div>') + `</div>`;
     });
     if(inhalt){
       html += `<div class="dash-grp"><h4>Auf- und Absteiger <span style="color:var(--faint)">· Veränderung des Rangs</span></h4>
         <div class="dash-cols movers">${inhalt}</div>
-        <div class="dash-legend" style="padding:8px 0 0">Links der Rang vor 5 bzw. ${windowN} Handelstagen, rechts der Monats-RS-Wert davor und heute.<br>
-        Ein grosser Rangsprung bei kleiner RS-Änderung heisst: Es war oben eng — stehen viele Gruppen auf 100 %, kosten wenige Punkte sofort viele Plätze.</div></div>`;
+        <div class="dash-legend" style="padding:8px 0 0">Aktueller Rang, in Klammern der von vor 5 bzw. ${windowN} Handelstagen. Rechts der Sprung in Plätzen.<br>
+        Ausgewählt werden die grössten Sprünge, angezeigt nach Rang: Aufsteiger mit dem besten zuerst, Absteiger mit dem schwächsten. Steht es oben eng — viele Gruppen auf 100 % — kosten wenige RS-Punkte sofort viele Plätze.</div></div>`;
     }
   }
   visibleBlocks().forEach(bl=>{
@@ -1465,10 +1487,11 @@ async function refresh(opts={}){
           // 52-Wochen-Hoch aus den Kursen selbst, nicht aus der RS
           const closes = s.slice(-HISTORY).map(v=>v.c);
           const hi52 = closes.length ? Math.max(...closes) : null;
+          const lo52 = closes.length ? Math.min(...closes) : null;
           // Die letzten Schlusskurse mitspeichern, damit die Tages-Kursaenderung denselben
           // Tag meint wie die Tages-RS. Ohne das rechnet die eine im versetzten Fenster
           // und die andere auf dem letzten Kurs — zwei verschiedene Tage nebeneinander.
-          dataMap[sym] = {rsFull, hi52, asOf: benchDate, lastDate: aligned.at(-1).d,
+          dataMap[sym] = {rsFull, hi52, lo52, asOf: benchDate, lastDate: aligned.at(-1).d,
                           tail: s.slice(-6).map(v=>v.c),
                           dayChg: prev?((last/prev-1)*100):null, lastClose:last};
           loadedToday[sym] = true;
@@ -1655,6 +1678,8 @@ function applyPct(dataMap){
     }
     const bezug = d.closeNow ?? d.lastClose;
     d.offHigh = (d.hi52 && bezug) ? (bezug/d.hi52 - 1)*100 : null;
+    // Abstand ueber dem 52-Wochen-Tief. Gegenstueck zu offHigh, fuer die Schwaeche-Karten.
+    d.offLow  = (d.lo52 && bezug) ? (bezug/d.lo52 - 1)*100 : null;
   });
   if(pctMode==='peer') computePeerRanks(dataMap);
 }
