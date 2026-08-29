@@ -261,7 +261,7 @@
       <rect x="66" y="70" width="12" height="80"/><rect x="84" y="50" width="12" height="100"/>
       <rect x="102" y="64" width="12" height="86"/><rect x="120" y="40" width="12" height="110"/>
       <rect x="138" y="58" width="12" height="92"/></g></svg>
-    <span class="title">Skywalker RS<small id="verLbl">v2026.08.23-2</small></span>
+    <span class="title">Skywalker RS<small id="verLbl">v2026.08.29-1</small></span>
     <span class="bench">vs <b id="benchLabel">SPX</b></span>
   </div>
   <div class="toolbar">
@@ -283,6 +283,7 @@
     <span class="sortlbl">Zeitraum</span>
     <button class="chip active" data-sort="orig">Liste</button>
     <button class="chip" data-sort="pct">Monat</button>
+    <button class="chip" data-sort="pct3m">3 Monate</button>
     <button class="chip" data-sort="thrust">Woche</button>
     <button class="chip" data-sort="dayrs">Tag</button>
     <button class="chip" data-sort="off52">52W</button>
@@ -779,6 +780,10 @@ let lagDays = +(localStorage.getItem('rs.lag') ?? 1);
 // Datenzeile — die laengere Historie kostet also keinen einzigen zusaetzlichen Aufruf,
 // ermoeglicht aber den Abstand zum 52-Wochen-Hoch.
 const HISTORY = 260;
+// Fester zweiter Zeitraum "3 Monate" (63 Handelstage = 3 × 21), unabhaengig vom
+// einstellbaren windowN-Fenster ("Monat"). Nutzt dieselbe Historie, kein Neuladen.
+// Analog zur Crypto-RS-App (dort 90 Kalendertage = 3 × 30).
+const WINDOW_3M = 63;
 const NEAR_HIGH = -10;    // Schwelle "nahe am Hoch" in Prozent
 const FAR_HIGH  = -25;    // weiter darunter: starkes Momentum, aber ohne Basis am Jahreshoch
 const NEAR_LOW  =  10;    // Schwelle "nahe am Tief": hoechstens so weit darueber
@@ -1068,31 +1073,35 @@ function renderDash(dataMap){
   // Die Rangliste jedes vergangenen Tages laesst sich aus der gespeicherten Historie
   // nachrechnen: 260 Handelstage liegen im Cache, das Fenster ist windowN lang. Kostet
   // daher keinen einzigen API-Abruf.
-  const standAt = (d, zurueck) => {
+  // winLen bestimmt die Fensterlaenge fuer die RS-Berechnung selbst (windowN fuer Woche/Monat,
+  // WINDOW_3M fuer den 3-Monats-Block) — getrennt von zurueck, dem Versatz des Stichtags.
+  const standAt = (d, zurueck, winLen) => {
     let full = d.rsFull || d.rs;
     if(!full) return null;
     if(lagDays>0) full = full.slice(0, -lagDays);
     if(zurueck>0) full = full.slice(0, -zurueck);
-    if(full.length < windowN) return null;
-    const w = full.slice(-windowN), basis = w[0];
+    if(full.length < winLen) return null;
+    const w = full.slice(-winLen), basis = w[0];
     const rs = w.map(x=>x/basis);
     return {pct: percentRank(rs, rs.at(-1)), thrust: weightedThrust(rs)};
   };
   // Rangliste zum Stichtag, mit demselben Zweitkriterium wie die Liste: Thrust bei Gleichstand.
-  const raengeAt = (rows, zurueck) => {
-    const mit = rows.map(r=>({r, s: standAt(has(r.ticker), zurueck)})).filter(x=>x.s);
+  const raengeAt = (rows, zurueck, winLen) => {
+    const mit = rows.map(r=>({r, s: standAt(has(r.ticker), zurueck, winLen)})).filter(x=>x.s);
     mit.sort((a,b)=> (b.s.pct-a.s.pct) || ((b.s.thrust??-1)-(a.s.thrust??-1)));
     const m = new Map();
     mit.forEach((x,i)=> m.set(x.r.ticker, {rang:i+1, pct:x.s.pct}));
     return m;
   };
   if(alle.length >= 5){
-    const jetzt = raengeAt(alle, 0);
-    const bloecke = [{t:'Woche', zurueck:5}, {t:'Monat', zurueck:windowN}];
+    // Jede Zeitebene bekommt ihre eigene "Jetzt"-Rangliste, weil der 3-Monats-Block auf
+    // dem 63-Tage-Fenster rangiert statt auf dem windowN-Fenster von Woche/Monat.
+    const bloecke = [{t:'Woche', zurueck:5, win:windowN}, {t:'Monat', zurueck:windowN, win:windowN}, {t:'3 Monate', zurueck:WINDOW_3M, win:WINDOW_3M}];
     const kopfM = `<div class="ln kopf"><b>Ticker</b><i></i><u>Rang</u><u>Plätze</u></div>`;
     let inhalt = '';
     bloecke.forEach(bl=>{
-      const vorher = raengeAt(alle, bl.zurueck);
+      const jetzt = raengeAt(alle, 0, bl.win);
+      const vorher = raengeAt(alle, bl.zurueck, bl.win);
       const bewegt = alle
         .filter(r=> jetzt.has(r.ticker) && vorher.has(r.ticker))
         .map(r=>({r, jetzt: jetzt.get(r.ticker), vor: vorher.get(r.ticker)}))
@@ -1119,7 +1128,7 @@ function renderDash(dataMap){
     if(inhalt){
       html += `<div class="dash-grp"><h4>Auf- und Absteiger <span style="color:var(--faint)">· Veränderung des Rangs</span></h4>
         <div class="dash-cols movers">${inhalt}</div>
-        <div class="dash-legend" style="padding:8px 0 0">Aktueller Rang, in Klammern der von vor 5 bzw. ${windowN} Handelstagen. Rechts der Sprung in Plätzen.<br>
+        <div class="dash-legend" style="padding:8px 0 0">Aktueller Rang, in Klammern der von vor 5 bzw. ${windowN} bzw. ${WINDOW_3M} Handelstagen. Rechts der Sprung in Plätzen.<br>
         Ausgewählt werden die grössten Sprünge, angezeigt nach Rang: Aufsteiger mit dem besten zuerst, Absteiger mit dem schwächsten. Steht es oben eng — viele Gruppen auf 100 % — kosten wenige RS-Punkte sofort viele Plätze.</div></div>`;
     }
   }
@@ -1188,6 +1197,7 @@ function render(dataMap){
     const d = dataMap && dataMap[r.ticker];
     if(!d) return -Infinity;
     if(sortMode==='pct') return d.pct==null?-Infinity:d.pct;
+    if(sortMode==='pct3m') return d.pct3m==null?-Infinity:d.pct3m;
     if(sortMode==='thrust') return d.thrust==null?-Infinity:d.thrust;
     if(sortMode==='dayrs'){
       const v = sigmaDay ? d.daySigma : d.dayRS;
@@ -1199,7 +1209,7 @@ function render(dataMap){
   };
   const colHead = `<div class="colhead"><span></span><span></span>`
     + `<span class="${sortMode==='thrust'?'hi':''}">RS Thrust</span>`
-    + `<span class="${sortMode==='pct'?'hi':''}">Monat ${windowN}T</span><span></span></div>`;
+    + `<span class="${(sortMode==='pct'||sortMode==='pct3m')?'hi':''}">${sortMode==='pct3m'?'3 Monate':'Monat '+windowN+'T'}</span><span></span></div>`;
   // Im Gruppen-Reiter die Themenbloecke selbst nach Staerke ordnen, damit oben steht,
   // wo das Kapital liegt — statt alphabetisch oder in Eingabereihenfolge.
   let ordered = blocks;
@@ -1249,9 +1259,9 @@ function rowHTML(r, d, isBench, benchData, rank){
     metaLine = '';   // "Referenz" steht schon als Name darunter
   } else if(d && d.rs && d.rs.length){
     spark = histogramSVG(d.rs);
-    const p = d.pct;
+    const p = sortMode==='pct3m' ? d.pct3m : d.pct;
     const c = stsColor(p);
-    sts = `<span class="sts${sortMode==='pct'?' hi':''}" style="background:${c.bg};color:${c.fg}">${p==null?'—':Math.round(p*100)+'%'}</span>`;
+    sts = `<span class="sts${(sortMode==='pct'||sortMode==='pct3m')?' hi':''}" style="background:${c.bg};color:${c.fg}">${p==null?'—':Math.round(p*100)+'%'}</span>`;
     if(p!=null){ barCol = p>=0.65?'var(--up)':(p<0.3?'var(--down)':'var(--faint)'); }
     // Die drei Kennzahlen als eigene Zeile ueber die volle Breite. Vorher standen sie in
     // der 84 px schmalen Ticker-Spalte und liefen dort unweigerlich ineinander.
@@ -1668,6 +1678,15 @@ function applyPct(dataMap){
       if(sd>0) d.daySigma = (ch.at(-1)) / sd;
     }
     d.pct = pctMode==='stoch' ? d.stochPct : d.timePct;
+    // "3 Monate": fester 63-Tage-Zeitraum, unabhaengig von windowN. Immer Zeit-Perzentil
+    // (unabhaengig vom RS-%-Spalte-Setting) — Peer-Rang/Stochastik ueber einen zweiten,
+    // versteckten Zeitraum haette kaum zusaetzlichen Wert und verdoppelt nur die Optionen.
+    const w3 = full.slice(-WINDOW_3M);
+    if(w3.length>=WINDOW_3M){
+      const base3 = w3[0];
+      const rs3 = w3.map(x=>x/base3);
+      d.pct3m = percentRank(rs3, rs3.at(-1));
+    } else d.pct3m = null;
     // Abstand zum 52-Wochen-Hoch, aus dem Kurs — die Monats-RS kennt nur 21 Tage und
     // weiss nichts vom Jahreskontext. Genau diese Luecke schliesst der Wert.
     // Tages-Kursaenderung auf denselben Tag beziehen wie die Tages-RS. Fehlt der
