@@ -11,6 +11,9 @@ IMG_*.png
 # persönliche Claude-Code-Einstellungen
 .claude/settings.local.json
 
+# Zwischendatei des Daten-Updates, falls ein Lauf abbricht
+data/*.tmp
+
 # Editor / OS
 .DS_Store
 Thumbs.db

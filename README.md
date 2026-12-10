@@ -5,6 +5,8 @@ Mobile Relative-Strength-Web-App für iPhone/GitHub Pages.
 ## Projektstruktur
 
 - `index.html` — komplette Anwendung
+- `scripts/update-data.mjs` — werktäglicher Kursabruf für GitHub Actions
+- `.github/workflows/daily-update.yml` — Zeitplan, schreibt `data/rs-data.json`
 - `docs/PROJECT.md` — zentrale technische Projektdokumentation
 - `AGENTS.md` — Arbeitsregeln für Codex
 - `CLAUDE.md` — Arbeitsregeln für Claude Code
@@ -21,4 +23,4 @@ Die Details dieses Ablaufs stehen in `AGENTS.md`, `CLAUDE.md` und `docs/PROJECT.
 
 ## Sicherheit
 
-Keine API-Keys, Tokens oder sonstigen Secrets in dieses Repository oder in das Notion-Arbeitsdokument schreiben. Zugangsdaten werden lokal vom Nutzer verwaltet.
+Keine API-Keys, Tokens oder sonstigen Secrets in dieses Repository oder in das Notion-Arbeitsdokument schreiben. Der Twelve-Data-Key der App bleibt lokal auf dem Gerät. Für den geplanten Lauf liegt er ausschließlich im Repository-Secret `TWELVEDATA_API_KEY`.

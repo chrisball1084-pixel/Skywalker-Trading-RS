@@ -94,9 +94,27 @@ Besonders prüfen:
 
 Keine feste Testanzahl in Agent-Instruktionen dokumentieren.
 
+## Automatisches Daten-Update
+
+Die Schlusskurse werden werktags serverseitig geholt, damit das iPhone die App nicht mehr ~22 Minuten offen halten muss.
+
+- Workflow: `.github/workflows/daily-update.yml`
+  - `30 21 * * 1-5` — 21:30 UTC, nach US-Schluss (Winter 16:30 ET, Sommer 17:30 ET)
+  - `30 5 * * 2-6` — 05:30 UTC am Folgetag, falls der Abend-Lauf ausfiel
+  - zusätzlich `workflow_dispatch`
+- Skript: `scripts/update-data.mjs` (Node, ohne Abhängigkeiten). Es liest Ticker-Liste, `HISTORY` und den Standard-Benchmark aus dem markierten Block in `index.html`. Die Liste wird nicht kopiert.
+- Secret: `TWELVEDATA_API_KEY` (Repository-Secret). Der Key steht nicht im Repo und nicht in der Datendatei. In der App bleibt er nur in `localStorage`, für den manuellen Fallback.
+- Ausgabe: `data/rs-data.json`, Schema 1. `map` hat dieselbe Form wie `localStorage['rs.cache'].map`, die Metafelder entsprechen `rs.meta` (`dataDate`, `benchTail`, `failed`, `stopped`). Commit nur, wenn sich der Inhalt gegenüber der vorhandenen Datei ändert.
+- Rate-Limit: Abstand 8,6 s (~7 Abrufe/Minute). Bei HTTP 429 oder Limit-Meldung 65 s warten, höchstens zwei Wiederholungen, danach Abbruch. Bereits geladene Symbole bleiben stehen, der nächste Lauf holt den Rest. Ein Symbol mit passendem `asOf` wird nicht erneut geholt.
+- Datenbasis: „Nur abgeschlossene Handelstage“ ist zeitabhängig. Ein Balken mit dem heutigen New-York-Datum bleibt bis 16:15 Uhr New York draußen und danach drin. Dieselbe Funktion gilt für den Browser-Lauf und den Server-Lauf. Die Einstellung „Datenstand“ (`lagDays`, Versatz beim Rendern) ist unverändert. Der Server kennt keinen SPY-Fallback: liefert RSP nichts, bleibt die bisherige Datei.
+- App: beim Öffnen und beim Wieder-sichtbar-Werden `data/rs-data.json?ts=…` mit `cache: 'no-store'`. Übernommen nur bei Schema 1, gleichem Benchmark und wenn `dataDate` nicht älter ist als der lokale Stand. Pro Symbol nur, wenn `asOf` mindestens so neu ist. Lokale Extra-Ticker bleiben. „Aktualisieren“ nimmt die Server-Datei; der bisherige Browser-Lauf startet nur, wenn die Datei fehlt, der Benchmark nicht passt, der Stand älter ist als der letzte abgeschlossene US-Handelstag (Wochenende zurück auf Freitag, ohne Feiertagskalender) oder noch Symbole fehlen. Ohne Key und ohne Datei bleibt der manuelle Setup-Hinweis.
+- GitHub schaltet geplante Workflows nach 60 Tagen ohne Repository-Aktivität ab. Commits von `github-actions[bot]` zählen dafür unter Umständen nicht.
+
+Die RS-Rechnung (`applyPct` und alles, was daraus Rankings, Thrust und Perzentile macht) läuft weiter erst beim Rendern. Der Server schreibt nur die Rohreihen.
+
 ## Deployment
 
-Deployment erfolgt über GitHub Pages. Vor Releases aktuelle Cache-/Versionsmechanismen im Code prüfen. Keine Versionsnummer aus dieser Datei übernehmen.
+Deployment erfolgt über GitHub Pages. Vor Releases aktuelle Cache-/Versionsmechanismen im Code prüfen. Keine Versionsnummer aus dieser Datei übernehmen. Der Workflow braucht im Repository Schreibrecht auf Contents (`Settings → Actions → General → Workflow permissions`: Read and write), sonst kann er `data/rs-data.json` nicht committen.
 
 ## Notion Retention / Housekeeping
 

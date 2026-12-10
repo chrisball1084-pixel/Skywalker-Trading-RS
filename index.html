@@ -261,7 +261,7 @@
       <rect x="66" y="70" width="12" height="80"/><rect x="84" y="50" width="12" height="100"/>
       <rect x="102" y="64" width="12" height="86"/><rect x="120" y="40" width="12" height="110"/>
       <rect x="138" y="58" width="12" height="92"/></g></svg>
-    <span class="title">Skywalker RS<small id="verLbl">v2026.08.29-1</small></span>
+    <span class="title">Skywalker RS<small id="verLbl">v2026.12.10-1</small></span>
     <span class="bench">vs <b id="benchLabel">SPX</b></span>
   </div>
   <div class="toolbar">
@@ -342,7 +342,7 @@
     <label class="field">
       <span class="lab">Twelve Data API-Key</span>
       <input class="inp" id="apiKey" placeholder="dein API-Key" autocapitalize="off" spellcheck="false">
-      <span class="hint">Kostenlos unter <a class="keylink" href="https://twelvedata.com/pricing" target="_blank" rel="noopener">twelvedata.com</a> (Free: 800 Abrufe/Tag, 8/Min). Wird nur lokal auf diesem Gerät gespeichert.</span>
+      <span class="hint">Kostenlos unter <a class="keylink" href="https://twelvedata.com/pricing" target="_blank" rel="noopener">twelvedata.com</a> (Free: 800 Abrufe/Tag, 8/Min). Nur für den manuellen Fallback nötig — im Normalfall kommen die Schlusskurse automatisch. Der Key wird nur lokal auf diesem Gerät gespeichert.</span>
     </label>
     <label class="field">
       <span class="lab">Benchmark (Referenz für RS)</span>
@@ -372,7 +372,7 @@
         <option value="1">Nur abgeschlossene Handelstage</option>
         <option value="0">Auch den laufenden Handelstag</option>
       </select>
-      <span class="hint">Twelve Data liefert während der US-Sitzung schon einen unfertigen Balken für den laufenden Tag. Mit <b>nur abgeschlossene</b> bleibt der draußen — dann liefert ein Lauf um 8 Uhr dasselbe Ergebnis wie einer um 17 Uhr, und ein abgebrochener Lauf kann am Nachmittag gefahrlos fortgesetzt werden. Genau dafür gedacht, wenn du morgens die Schlusskurse des Vorabends willst.</span>
+      <span class="hint">Twelve Data liefert während der US-Sitzung schon einen unfertigen Balken für den laufenden Tag. Mit <b>nur abgeschlossene</b> bleibt der bis 16:15 Uhr New York draußen. Danach zählt der heutige Schluss mit — ein Lauf am Abend enthält also den gerade beendeten Tag, ein Lauf am Morgen den Vortag. Der Versatz unter <b>Datenstand</b> bleibt davon unberührt.</span>
     </label>
     <label class="field">
       <span class="lab">Datenstand</span>
@@ -1175,10 +1175,16 @@ function renderDash(dataMap){
   $('#main').innerHTML = html || emptyState('tickers');
 }
 
+function hasSeries(dataMap){
+  if(!dataMap) return false;
+  return Object.values(dataMap).some(d=>d && Array.isArray(d.rsFull) && d.rsFull.length>=3);
+}
 function render(dataMap){
   const main = $('#main');
-  if(!localStorage.getItem(LS.key)){
-    main.innerHTML = emptyState('setup'); return;
+  if(!hasSeries(dataMap) && !localStorage.getItem(LS.key)){
+    main.innerHTML = emptyState(serverBooting ? 'loading' : 'setup');
+    renderStatus(dataMap);
+    return;
   }
   if(!ROWS.length){ main.innerHTML = emptyState('tickers'); return; }
   renderStatus(dataMap);
@@ -1386,26 +1392,182 @@ document.addEventListener('click', e=>{
 
 function emptyState(kind){
   if(kind==='setup') return `<div class="empty-state">
-    <h2>Erst einrichten</h2>
-    <p>Trag deinen <span class="k">Twelve Data API-Key</span> im Setup ein.
-    Er ist kostenlos und bleibt nur auf diesem Gerät.</p>
+    <h2>Noch keine Kursdaten</h2>
+    <p>Normalerweise lädt die App die Schlusskurse von selbst. Für den manuellen Fallback trag deinen <span class="k">Twelve Data API-Key</span> im Setup ein. Er bleibt nur auf diesem Gerät.</p>
     <button class="btn-primary" style="max-width:240px;margin:0 auto" onclick="openSheet('set')">Zum Setup</button>
+  </div>`;
+  if(kind==='loading') return `<div class="empty-state">
+    <h2>Lade Kursdaten …</h2>
+    <p>Die letzten Schlusskurse werden geladen.</p>
   </div>`;
   return `<div class="empty-state"><h2>Keine Ticker</h2><p>Füg unter <span class="k">Ticker</span> Symbole hinzu.</p></div>`;
 }
 
 /* ---------- Data fetch ---------- */
 const API = 'https://api.twelvedata.com/time_series';
-// Handelsdatum in New York. Twelve Data liefert waehrend der US-Sitzung bereits einen
-// unfertigen Balken fuer den laufenden Tag — der soll standardmaessig draussen bleiben,
-// damit ein morgens gestarteter Lauf und ein nachmittags fortgesetzter dieselbe Basis haben.
-function usToday(){
-  return new Date().toLocaleDateString('en-CA', {timeZone:'America/New_York'});
+const SERVER_DATA_URL = 'data/rs-data.json';
+let serverBooting = false;
+let updateBusy = false;
+// Zeitpunkt, an dem ein Browser-Lauf gestartet ist. Alle Symbole desselben Laufs
+// nutzen dieselbe Uhr, sonst wuerde ein Lauf, der ueber 16:15 New York hinauslaeuft,
+// vorne den Vortag und hinten den heutigen Schluss mischen.
+let refreshNow = null;
+
+/* __RS_SHARED_START__
+   Von scripts/update-data.mjs aus diesem Text geladen.
+   Gilt fuer den Browser-Lauf und den geplanten Server-Lauf.
+   Die RS-Rechnung (applyPct und alles dahinter) gehoert nicht hierher.
+*/
+const SESSION_CLOSE_MIN = 16 * 60 + 15; // 16:15 America/New_York, 15 Min. nach Kassenschluss
+
+function nyParts(date){
+  const dtf = new Intl.DateTimeFormat('en-CA', {
+    timeZone:'America/New_York',
+    year:'numeric', month:'2-digit', day:'2-digit',
+    hour:'2-digit', minute:'2-digit', hourCycle:'h23'
+  });
+  const o = {};
+  for(const p of dtf.formatToParts(date instanceof Date ? date : new Date(date))) o[p.type] = p.value;
+  let hour = parseInt(o.hour, 10);
+  if(hour === 24) hour = 0;
+  return {date:`${o.year}-${o.month}-${o.day}`, minutes:hour * 60 + parseInt(o.minute, 10)};
 }
+
+function shiftISODate(iso, days){
+  const [y, m, d] = String(iso).slice(0, 10).split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  dt.setUTCDate(dt.getUTCDate() + days);
+  const mm = String(dt.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(dt.getUTCDate()).padStart(2, '0');
+  return `${dt.getUTCFullYear()}-${mm}-${dd}`;
+}
+
+function isoWeekday(iso){
+  const [y, m, d] = String(iso).slice(0, 10).split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d)).getUTCDay();
+}
+
+// Mit "nur abgeschlossene Handelstage": Balken von heute (New York) bleiben draussen,
+// solange die US-Sitzung noch laeuft, und bleiben drin, sobald 16:15 New York vorbei ist.
+// Spaetere Kalendertage fallen immer weg. Ohne die Einstellung bleibt die Reihe unangetastet.
+function filterUnfinished(series, closedOnlyFlag, now){
+  if(!closedOnlyFlag || !series || !series.length) return series;
+  const ny = nyParts(now || new Date());
+  const keepToday = ny.minutes >= SESSION_CLOSE_MIN;
+  return series.filter(v=>{
+    const d = String(v.d).slice(0, 10);
+    if(d < ny.date) return true;
+    return d === ny.date && keepToday;
+  });
+}
+
+// Letzter abgeschlossener US-Handelstag ohne Feiertagskalender: vor 16:15 der Vortag,
+// Wochenenden zurueck auf Freitag. Ein Feiertag gilt hier noch als Handelstag.
+function lastCompletedSessionDate(now){
+  const ny = nyParts(now || new Date());
+  let iso = ny.date;
+  if(ny.minutes < SESSION_CLOSE_MIN) iso = shiftISODate(iso, -1);
+  let guard = 0;
+  while((isoWeekday(iso) === 0 || isoWeekday(iso) === 6) && guard < 6){
+    iso = shiftISODate(iso, -1);
+    guard++;
+  }
+  return iso;
+}
+
+function normalizeSeries(values){
+  const out = [];
+  for(const v of values || []){
+    const d = String(v.datetime != null ? v.datetime : v.d).slice(0, 10);
+    const c = typeof v.c === 'number' ? v.c : parseFloat(v.close);
+    if(!d || d.length < 10 || Number.isNaN(c)) continue;
+    out.push({d, c});
+  }
+  out.sort((a, b)=> a.d < b.d ? -1 : a.d > b.d ? 1 : 0);
+  return out;
+}
+
+function uniqueTickers(text){
+  const out = [];
+  const seen = new Set();
+  String(text || '').split(/\r?\n/).forEach(raw=>{
+    const line = raw.trim();
+    if(!line || line.startsWith('#')) return;
+    const ticker = line.split(',')[0].trim().toUpperCase();
+    if(!ticker || seen.has(ticker)) return;
+    seen.add(ticker);
+    out.push(ticker);
+  });
+  return out;
+}
+
+// Dieselbe Zuordnung wie im Browser-Lauf: gemeinsame Handelstage, RS-Verhaeltnis auf
+// sechs signifikante Stellen, 52-Wochen-Spanne und Kursschwanz aus der eigenen Reihe.
+function buildSymbolEntry(series, benchMap, benchDate, history){
+  const aligned = series.filter(v=>benchMap[v.d] != null).slice(-history);
+  if(aligned.length < 3) return null;
+  const rsFull = aligned.map(v=> +(v.c / benchMap[v.d]).toPrecision(6));
+  const last = series.at(-1).c, prev = series.at(-2)?.c;
+  const closes = series.slice(-history).map(v=>v.c);
+  const hi52 = closes.length ? Math.max(...closes) : null;
+  const lo52 = closes.length ? Math.min(...closes) : null;
+  return {
+    rsFull, hi52, lo52, asOf: benchDate, lastDate: String(aligned.at(-1).d).slice(0, 10),
+    tail: series.slice(-6).map(v=>v.c),
+    dayChg: prev ? ((last / prev - 1) * 100) : null, lastClose: last
+  };
+}
+
+function buildBenchEntry(series){
+  const benchLast = series.at(-1).c, benchPrev = series.at(-2)?.c;
+  return {lastClose: benchLast, dayChg: benchPrev ? ((benchLast / benchPrev - 1) * 100) : null};
+}
+
+// Server-Datei in den lokalen Cache mischen. Abgelehnt, wenn der Benchmark nicht passt
+// oder der Server aelter ist als der lokale Datenstand. Pro Symbol nur uebernehmen,
+// wenn die Server-Reihe vorhanden und mindestens so neu ist. Lokale Extra-Ticker bleiben.
+function mergeServerCache(localMap, localMeta, server, benchmarkSetting){
+  if(!server || server.schema !== 1 || !server.map || typeof server.map !== 'object') return null;
+  const want = String(benchmarkSetting || '').toUpperCase();
+  const got = String(server.benchmark || '').toUpperCase();
+  if(!want || got !== want) return null;
+  const serverDate = String(server.dataDate || '').slice(0, 10);
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(serverDate)) return null;
+  const localDate = String(localMeta && localMeta.dataDate || '').slice(0, 10);
+  if(localDate && serverDate < localDate) return null;
+  const map = Object.assign({}, localMap || {});
+  for(const sym of Object.keys(server.map)){
+    const entry = server.map[sym];
+    if(!entry || typeof entry !== 'object') continue;
+    const isBench = sym.toUpperCase() === got;
+    if(!isBench && !(Array.isArray(entry.rsFull) && entry.rsFull.length >= 3)) continue;
+    const serverAsOf = String(entry.asOf || serverDate).slice(0, 10);
+    const cur = map[sym];
+    const localAsOf = cur && cur.asOf ? String(cur.asOf).slice(0, 10) : '';
+    if(localAsOf && serverAsOf < localAsOf) continue;
+    map[sym] = entry;
+  }
+  const tail = Array.isArray(server.benchTail)
+    ? server.benchTail.map(d=>String(d).slice(0, 10)).filter(Boolean)
+    : (localMeta && localMeta.benchTail) || [];
+  return {
+    map,
+    meta: {
+      lastRun: server.generatedAt || new Date().toISOString(),
+      dataDate: serverDate,
+      benchTail: tail,
+      bench: String(server.benchmark),
+      stopped: server.stopped || null,
+      failed: Array.isArray(server.failed) ? server.failed.slice(0, 20) : [],
+      stoppedAt: server.stoppedAt || null,
+      source: 'server'
+    }
+  };
+}
+/* __RS_SHARED_END__ */
+
 function dropUnfinished(series){
-  if(!closedOnly || !series || !series.length) return series;
-  const heute = usToday();
-  return series.filter(v => String(v.d).slice(0,10) < heute);
+  return filterUnfinished(series, closedOnly, refreshNow || new Date());
 }
 
 async function fetchSeries(symbol, key, outputsize){
@@ -1414,12 +1576,23 @@ async function fetchSeries(symbol, key, outputsize){
   const j = await r.json();
   if(j.status==='error') throw new Error(j.message||'API-Fehler ('+symbol+')');
   if(!j.values) return null;
-  return dropUnfinished(j.values.map(v=>({d:v.datetime, c:parseFloat(v.close)})).filter(v=>!isNaN(v.c)));
+  return dropUnfinished(normalizeSeries(j.values));
 }
 
 async function refresh(opts={}){
   const key = localStorage.getItem(LS.key);
   if(!key){ openSheet('set'); return; }
+  if(running) return;
+  refreshNow = new Date();
+  try{
+    await refreshInner(opts, key);
+  }finally{
+    refreshNow = null;
+    releaseWakeLock();
+  }
+}
+
+async function refreshInner(opts, key){
   // Immer die volle Historie holen, nicht nur das aktuelle Fenster.
   // Twelve Data rechnet Credits pro Anfrage, nicht pro Zeile — mehr Daten kosten also nichts
   // extra, machen aber jede Fensteränderung zu einer reinen Neuberechnung ohne Neuladen.
@@ -1454,13 +1627,12 @@ async function refresh(opts={}){
   activeBench = benchSym;
   $('#benchLabel').textContent = benchSym + (benchSym!==benchmark ? ' *' : '');
   const benchMap = Object.fromEntries(benchSeries.map(v=>[v.d,v.c]));
-  const benchLast = benchSeries.at(-1).c, benchPrev = benchSeries.at(-2)?.c;
-  dataMap[benchSym] = {lastClose:benchLast, dayChg: benchPrev?((benchLast/benchPrev-1)*100):null};
+  dataMap[benchSym] = buildBenchEntry(benchSeries);
 
   // 2) Nachladen, was fehlt ODER veraltet ist. Massstab ist das Kursdatum des Benchmarks,
   // nicht ein "heute schon geladen"-Merker: Bricht ein Lauf ab, behielten die restlichen
   // Ticker sonst stillschweigend die Kurse vom Vortag und die Anzeige mischte zwei Tage.
-  const benchDate = benchSeries.at(-1).d;
+  const benchDate = String(benchSeries.at(-1).d).slice(0, 10);
   const todo = syms.filter(sym=>{
     if(sym===benchSym) return false;
     if(forceAll) return true;
@@ -1468,7 +1640,7 @@ async function refresh(opts={}){
     if(!d || !d.rsFull) return true;
     // Massstab ist das Bezugsdatum des Laufs, nicht das eigene letzte Kursdatum:
     // Ein kleiner ETF kann legitim einen Tag hinterherhinken, ohne veraltet zu sein.
-    return d.asOf !== benchDate;
+    return String(d.asOf).slice(0, 10) !== benchDate;
   });
 
   if(todo.length===0){
@@ -1488,24 +1660,11 @@ async function refresh(opts={}){
     try{
       const s = await fetchSeries(sym, key, need);
       if(s && s.length>=3){
-        const aligned = s.filter(v=>benchMap[v.d]!=null).slice(-HISTORY);
-        if(aligned.length>=3){
-          // Rohe RS-Verhaeltnisse speichern. Normierung und Kennzahlen entstehen erst
-          // beim Rendern, damit ein anderes Fenster kein Neuladen braucht.
-          // Auf sechs signifikante Stellen runden — spart rund die Haelfte des Speichers
-          // im Cache, ohne die Rangfolge zu beeinflussen.
-          const rsFull = aligned.map(v=> +( v.c / benchMap[v.d] ).toPrecision(6));
-          const last=s.at(-1).c, prev=s.at(-2)?.c;
-          // 52-Wochen-Hoch aus den Kursen selbst, nicht aus der RS
-          const closes = s.slice(-HISTORY).map(v=>v.c);
-          const hi52 = closes.length ? Math.max(...closes) : null;
-          const lo52 = closes.length ? Math.min(...closes) : null;
-          // Die letzten Schlusskurse mitspeichern, damit die Tages-Kursaenderung denselben
-          // Tag meint wie die Tages-RS. Ohne das rechnet die eine im versetzten Fenster
-          // und die andere auf dem letzten Kurs — zwei verschiedene Tage nebeneinander.
-          dataMap[sym] = {rsFull, hi52, lo52, asOf: benchDate, lastDate: aligned.at(-1).d,
-                          tail: s.slice(-6).map(v=>v.c),
-                          dayChg: prev?((last/prev-1)*100):null, lastClose:last};
+        // Rohe RS-Verhaeltnisse speichern. Normierung und Kennzahlen entstehen erst
+        // beim Rendern, damit ein anderes Fenster kein Neuladen braucht.
+        const entry = buildSymbolEntry(s, benchMap, benchDate, HISTORY);
+        if(entry){
+          dataMap[sym] = entry;
           loadedToday[sym] = true;
         }
       }
@@ -1524,13 +1683,12 @@ async function refresh(opts={}){
     saveLoadedToday(todayKey, loadedToday);
     if(done<totalTodo) await sleep(RATE_MS);
   }
-  releaseWakeLock();
   applyPct(dataMap);
   collapseAll();
   saveCache(dataMap);
   saveMeta({
     lastRun: Date.now(),
-    dataDate: benchSeries.at(-1).d,
+    dataDate: benchDate,
     // Die letzten Handelstage des Benchmarks mitschreiben. Nur damit laesst sich der
     // Bezugstag als echtes Datum anzeigen statt als "minus N Tage" — und nur so kann
     // man ihn gegen Jeffs Blatt pruefen, ohne Handelstage im Kopf abzuzaehlen.
@@ -1566,7 +1724,7 @@ function staleSyms(dataMap){
   return syms.filter(s=>{
     if(s===activeBench) return false;
     const d = dataMap[s];
-    return d && d.rsFull && d.asOf && d.asOf !== meta.dataDate;
+    return d && d.rsFull && d.asOf && String(d.asOf).slice(0, 10) !== String(meta.dataDate).slice(0, 10);
   });
 }
 function fmtDay(iso){
@@ -1577,10 +1735,19 @@ function fmtDay(iso){
 function renderStatus(dataMap){
   if(running) return;                       // waehrend des Ladens zeigt showStatus den Fortschritt
   const el = $('#status'); if(!el) return;
-  if(!localStorage.getItem(LS.key)){ el.classList.add('hidden'); return; }
-  el.classList.remove('hidden');
-
   const meta = loadMeta() || {};
+  const has = hasSeries(dataMap) || !!meta.dataDate;
+  if(!has && !localStorage.getItem(LS.key) && !serverBooting){ el.classList.add('hidden'); return; }
+  el.classList.remove('hidden');
+  if(serverBooting && !has){
+    $('#statusDot').className = 'dot live';
+    $('#statusText').textContent = 'Lade Kursdaten …';
+    $('#statusText').title = '';
+    $('#statusMeta').textContent = '';
+    return;
+  }
+
+
   const syms = [...new Set(ROWS.filter(r=>r.type==='tk').map(r=>r.ticker))].filter(s=>s!==activeBench);
   const miss = missingSyms(dataMap);
   const okCount = syms.length - miss.length;
@@ -1598,18 +1765,27 @@ function renderStatus(dataMap){
   const lauf = meta.lastRun
     ? new Date(meta.lastRun).toLocaleTimeString('de-DE',{hour:'2-digit',minute:'2-digit'})
     : 'nie';
+  const quelle = meta.source==='server' ? 'automatisch' : 'geladen';
+  // "auto" statt "automatisch": auf dem iPhone bleibt daneben noch der Bezugstag lesbar.
+  const kurz = meta.source==='server' ? 'auto' : 'geladen';
+  const daten = fmtDay(meta.dataDate);
+  let kern = `Daten ${daten} · ${kurz} ${lauf}`;
+  if(meta.dataDate && stand !== daten) kern += ` · Bezug ${stand}`;
 
   const alt = staleSyms(dataMap);
-  let kind = 'live', txt = `Bezug ${stand} · geladen ${lauf}`, extra = `${okCount}/${syms.length}`;
+  let kind = 'live', txt = kern, extra = `${okCount}/${syms.length}`;
   if(alt.length){
     kind = 'err';
-    txt = `${alt.length} Ticker noch vom Vortag · Bezug ${stand}`;
+    txt = `${alt.length} Ticker noch vom Vortag · ${kern}`;
   } else if(miss.length){
     kind = meta.stopped==='limit' ? 'err' : 'warn';
-    if(meta.stopped==='limit') txt = `Tageslimit${meta.stoppedAt?' bei '+meta.stoppedAt:''} · Bezug ${stand}`;
+    if(meta.stopped==='limit') txt = `Tageslimit${meta.stoppedAt?' bei '+meta.stoppedAt:''} · ${kern}`;
   }
   $('#statusDot').className = 'dot ' + (kind==='err'?'err':(kind==='warn'?'warn':'live'));
   $('#statusText').textContent = txt;
+  $('#statusText').title = meta.dataDate
+    ? `Datenstand ${String(meta.dataDate).slice(0,10)}, ${quelle} ${lauf}`
+    : '';
   const offen = alt.length + miss.length;
   $('#statusMeta').innerHTML = offen
     ? `<span title="${esc([...alt,...miss].slice(0,25).join(', '))}">${extra}</span> <button class="ministat" onclick="refresh()">${alt.length?'Angleichen':'Fehlende laden'}</button>`
@@ -1744,15 +1920,18 @@ document.addEventListener('visibilitychange', ()=>{
   if(document.hidden) return;
   // Das System gibt den Wake Lock beim Wegschalten frei — beim Zurueckkommen neu holen.
   if(running){ acquireWakeLock(); return; }
-  if(!autoResume) return;        // sonst laedt die App scheinbar von selbst nach
-  if(!localStorage.getItem(LS.key)) return;
-  const syms = [...new Set(ROWS.filter(r=>r.type==='tk').map(r=>r.ticker))];
-  const cache = loadCache() || {};
-  const missing = syms.filter(s=> s!==activeBench && !(cache[s] && (cache[s].rsFull||cache[s].rs)));
-  if(missing.length){
-    toast(`Fortsetzen: ${missing.length} Ticker fehlen noch`);
-    setTimeout(refresh, 400);
-  }
+  // Neue Server-Datei nachziehen, auch wenn iOS die Seite nur aufgeweckt hat.
+  // Der Browser-Fallback bleibt an der Einstellung "Nachladen beim Zurueckkehren".
+  loadServerData().then(()=>{
+    if(!autoResume || !localStorage.getItem(LS.key)) return;
+    const map = loadCache() || {};
+    const missing = missingSyms(map);
+    const stale = staleSyms(map);
+    if(missing.length || stale.length){
+      toast(`Fortsetzen: ${missing.length + stale.length} Ticker fehlen noch`);
+      refresh();
+    }
+  });
 });
 
 // Aus Cache rendern und dabei Peer-Ranks frisch berechnen (konsistente 1M-Anzeige)
@@ -1762,11 +1941,92 @@ function renderCached(){
   render(m);
 }
 
+function wantsIntradayNow(){
+  if(closedOnly) return false;
+  const ny = nyParts(new Date());
+  const wd = isoWeekday(ny.date);
+  if(wd===0 || wd===6) return false;
+  return ny.minutes < SESSION_CLOSE_MIN;
+}
+function cacheCoversLastSession(){
+  const meta = loadMeta() || {};
+  const have = String(meta.dataDate||'').slice(0,10);
+  if(!have) return false;
+  const bench = String(meta.bench || '').toUpperCase();
+  if(bench && bench !== String(benchmark).toUpperCase()) return false;
+  return have >= lastCompletedSessionDate(new Date());
+}
+let serverInflight = null;
+function loadServerData(){
+  if(serverInflight) return serverInflight;
+  serverInflight = loadServerDataOnce().finally(()=>{ serverInflight = null; });
+  return serverInflight;
+}
+function cacheFingerprint(map, meta){
+  const slim = {};
+  for(const k of Object.keys(map||{}).sort()){
+    const e = map[k];
+    if(!e) continue;
+    slim[k] = Array.isArray(e.rsFull)
+      ? {asOf:e.asOf, lastDate:e.lastDate, lastClose:e.lastClose, n:e.rsFull.length, tail:e.tail}
+      : {lastClose:e.lastClose, dayChg:e.dayChg};
+  }
+  return JSON.stringify({
+    slim,
+    dataDate: meta && meta.dataDate,
+    bench: meta && meta.bench,
+    source: meta && meta.source,
+    lastRun: meta && meta.lastRun
+  });
+}
+async function loadServerDataOnce(){
+  try{
+    const r = await fetch(SERVER_DATA_URL+'?ts='+Date.now(), {cache:'no-store'});
+    if(!r.ok) return false;
+    const server = await r.json();
+    const localMap = loadCache() || {};
+    const localMeta = loadMeta() || {};
+    const merged = mergeServerCache(localMap, localMeta, server, benchmark);
+    if(!merged) return false;
+    if(cacheFingerprint(merged.map, merged.meta) === cacheFingerprint(localMap, localMeta)) return true;
+    saveCache(merged.map);
+    saveMeta(merged.meta);
+    activeBench = merged.meta.bench || benchmark;
+    const label = $('#benchLabel');
+    if(label) label.textContent = activeBench + (activeBench!==benchmark ? ' *' : '');
+    const m = loadCache();
+    if(m) applyPct(m);
+    render(m);
+    return true;
+  }catch(e){
+    return false;
+  }
+}
+async function onRefreshClick(){
+  if(running || updateBusy) return;
+  updateBusy = true;
+  try{
+    showStatus('live', 'Prüfe aktuelle Daten …', '');
+    await loadServerData();
+    const map = loadCache();
+    if(cacheCoversLastSession() && !wantsIntradayNow() && missingSyms(map).length===0 && staleSyms(map).length===0){
+      renderCached();
+      toast('Daten sind aktuell');
+      return;
+    }
+    await refresh();
+  }finally{
+    updateBusy = false;
+  }
+}
+
 /* ---------- Status / toast ---------- */
 function showStatus(kind,text,meta){
   const s=$('#status'); s.classList.remove('hidden');
   $('#statusDot').className='dot '+(kind==='err'?'err':(kind==='live'?'live':''));
-  $('#statusText').textContent=text; $('#statusMeta').textContent=meta||'';
+  $('#statusText').textContent=text;
+  $('#statusText').title='';
+  $('#statusMeta').textContent=meta||'';
 }
 let toastT;
 function toast(msg,isErr){
@@ -1800,7 +2060,7 @@ function closeSheets(){
 }
 
 /* ---------- Wire up ---------- */
-$('#btnRefresh').onclick = refresh;
+$('#btnRefresh').onclick = onRefreshClick;
 $('#btnTickers').onclick = ()=>openSheet('ticker');
 $('#btnSettings').onclick = ()=>openSheet('set');
 document.querySelectorAll('[data-close]').forEach(b=>b.onclick=closeSheets);
@@ -1856,8 +2116,8 @@ $('#saveTickers').onclick = ()=>{
   localStorage.setItem(LS.tickers, txt);
   loadTickers(); buildTabs(); closeSheets();
   renderCached();
-  toast('Ticker gespeichert'); 
-  setTimeout(refresh, 250);
+  toast('Ticker gespeichert');
+  setTimeout(onRefreshClick, 250);
 };
 $('#saveHold').onclick = ()=>{
   localStorage.setItem('rs.holdings', $('#holdText').value);
@@ -1894,13 +2154,20 @@ $('#saveSettings').onclick = ()=>{
   $('#benchLabel').textContent = benchmark;
   closeSheets();
 
-  // Nur ein Benchmark-Wechsel macht die gespeicherten Reihen ungültig. Fenster und Maß
-  // werden aus der vorhandenen Historie neu berechnet — kein Neuladen nötig.
+  // Nur ein Benchmark-Wechsel oder die Datenbasis macht die gespeicherten Reihen ungueltig.
+  // Fenster und Mass werden aus der vorhandenen Historie neu berechnet.
   const benchChanged = benchmark!==prevBench || closedOnly!==prevClosed;
-  if(benchChanged){ localStorage.removeItem(LS.cache); localStorage.removeItem('rs.loaded'); }
+  if(benchChanged){
+    localStorage.removeItem(LS.cache);
+    localStorage.removeItem('rs.loaded');
+    localStorage.removeItem('rs.meta');
+  }
 
-  if(!k){ render(null); return; }
-  if(benchChanged){ toast('Benchmark geändert – lade alles neu …'); setTimeout(()=>refresh({force:true}),250); return; }
+  if(benchChanged){
+    toast(benchmark!==prevBench ? 'Benchmark geändert – lade Daten …' : 'Datenbasis geändert – lade Daten …');
+    setTimeout(onRefreshClick, 250);
+    return;
+  }
   renderCached();
   toast(windowN!==prevWin ? `Fenster: ${windowN} Tage – neu berechnet` : 'Gespeichert');
 };
@@ -1942,6 +2209,15 @@ document.querySelectorAll('.chip[data-sort]').forEach(x=>x.classList.toggle('act
 buildTabs();
 $('#nearBtn').classList.toggle('active', nearOnly);
 renderCached();
+if(!hasSeries(loadCache())){
+  serverBooting = true;
+  render(null);
+}
+loadServerData().finally(()=>{
+  const was = serverBooting;
+  serverBooting = false;
+  if(was && !hasSeries(loadCache())) render(loadCache());
+});
 if('serviceWorker' in navigator){/* offline shell optional */}
 </script>
 </body>
