@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "generatedAt": "2026-12-11T22:17:21.164Z",
+  "generatedAt": "2026-12-12T11:25:17.769Z",
   "benchmark": "RSP",
   "dataDate": "2026-12-11",
   "benchTail": [
@@ -20,8 +20,8 @@
   "stoppedAt": null,
   "map": {
     "RSP": {
-      "lastClose": 211.86,
-      "dayChg": -0.18374558303886346
+      "lastClose": 211.91,
+      "dayChg": -0.1601884570082479
     },
     "SPY": {
       "rsFull": [
